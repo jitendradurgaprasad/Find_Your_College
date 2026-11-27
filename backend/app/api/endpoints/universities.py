@@ -437,15 +437,67 @@ def get_university_profile(univ_id: str, db: Session = Depends(get_db)):
         if adm_key not in seen_adm_keys:
             seen_adm_keys.add(adm_key)
             unique_admissions.append(a)
+    unique_admissions.sort(key=lambda a: (0 if a.admission_status in ("OPEN", "ONGOING") else 1, a.academic_year or ""))
 
-    # Deduplicate programs
-    seen_prog_keys = set()
-    unique_programs = []
+    # Deduplicate programs & sort filled fee cards first
+    seen_prog_keys = {}
     for p in programs:
         prog_key = (re.sub(r"[^a-zA-Z0-9]", "", p.name.lower()), (p.degree_type or "").lower().strip())
         if prog_key not in seen_prog_keys:
-            seen_prog_keys.add(prog_key)
-            unique_programs.append(p)
+            seen_prog_keys[prog_key] = p
+        else:
+            curr = seen_prog_keys[prog_key]
+            if (not curr.tuition_fees_annual or "refer" in str(curr.tuition_fees_annual).lower()) and p.tuition_fees_annual and "refer" not in str(p.tuition_fees_annual).lower():
+                seen_prog_keys[prog_key] = p
+            elif not curr.syllabus_url and p.syllabus_url:
+                seen_prog_keys[prog_key] = p
+
+    unique_programs = list(seen_prog_keys.values())
+    unique_programs.sort(key=lambda p: (
+        0 if (p.tuition_fees_annual and "refer" not in str(p.tuition_fees_annual).lower()) else 1,
+        p.degree_type or "",
+        p.name
+    ))
+
+    # Deduplicate scholarships & sort filled amount cards first
+    seen_sch_keys = {}
+    for s in scholarships:
+        norm_name = re.sub(r"[^a-zA-Z0-9]", "", s.name.lower())
+        if not norm_name:
+            continue
+        if norm_name not in seen_sch_keys:
+            seen_sch_keys[norm_name] = s
+        else:
+            curr = seen_sch_keys[norm_name]
+            if (not curr.scholarship_amount or "as per" in str(curr.scholarship_amount).lower()) and s.scholarship_amount and "as per" not in str(s.scholarship_amount).lower():
+                seen_sch_keys[norm_name] = s
+
+    unique_scholarships = list(seen_sch_keys.values())
+    unique_scholarships.sort(key=lambda s: (
+        0 if (s.scholarship_amount and str(s.scholarship_amount).strip() and "as per" not in str(s.scholarship_amount).lower()) else 1,
+        s.name
+    ))
+
+    # Deduplicate faculty & sort filled profiles first
+    seen_fac_keys = {}
+    for f in faculty:
+        norm_name = re.sub(r"[^a-zA-Z]", "", f.name.lower())
+        email = (f.official_email or "").lower().strip()
+        key = email if email else norm_name
+        if not key:
+            continue
+        if key not in seen_fac_keys:
+            seen_fac_keys[key] = f
+        else:
+            curr = seen_fac_keys[key]
+            if (not curr.official_email and email) or (not curr.qualifications and f.qualifications):
+                seen_fac_keys[key] = f
+
+    unique_faculty = list(seen_fac_keys.values())
+    unique_faculty.sort(key=lambda f: (
+        0 if (f.official_email or f.qualifications or f.profile_url) else 1,
+        f.name
+    ))
 
     # Deduplicate departments
     seen_dept_keys = set()
@@ -455,6 +507,32 @@ def get_university_profile(univ_id: str, db: Session = Depends(get_db)):
         if dept_key not in seen_dept_keys:
             seen_dept_keys.add(dept_key)
             unique_departments.append(d)
+
+    # Deduplicate placements
+    seen_plc_keys = {}
+    for pl in placements:
+        yr = pl.academic_year or "2025-2026"
+        if yr not in seen_plc_keys or pl.highest_package or pl.placement_percentage:
+            seen_plc_keys[yr] = pl
+    unique_placements = list(seen_plc_keys.values())
+
+    # Deduplicate facilities
+    seen_facil = set()
+    unique_facilities = []
+    for fa in facilities:
+        f_key = re.sub(r"[^a-zA-Z0-9]", "", fa.name.lower())
+        if f_key not in seen_facil:
+            seen_facil.add(f_key)
+            unique_facilities.append(fa)
+
+    # Deduplicate contacts
+    seen_contacts = set()
+    unique_contacts = []
+    for c in contacts:
+        c_key = (re.sub(r"[^a-zA-Z0-9]", "", c.office_name.lower()), re.sub(r"[^0-9]", "", c.phone or ""))
+        if c_key not in seen_contacts:
+            seen_contacts.add(c_key)
+            unique_contacts.append(c)
 
     latest_adm = unique_admissions[0] if unique_admissions else None
     adm_status = latest_adm.admission_status if latest_adm else "UNKNOWN"
@@ -479,21 +557,21 @@ def get_university_profile(univ_id: str, db: Session = Depends(get_db)):
         data_completeness_score=float(u.data_completeness_score or 0.0),
         last_scanned_at=u.last_scanned_at,
         admission_status=adm_status,
-        has_scholarships=len(scholarships) > 0,
+        has_scholarships=len(unique_scholarships) > 0,
         programs_count=len(unique_programs),
-        faculty_count=len(faculty),
+        faculty_count=len(unique_faculty),
         departments_count=len(unique_departments),
         created_at=u.created_at,
         departments=[DepartmentSchema.from_orm(d) for d in unique_departments],
         admissions=[AdmissionSchema.from_orm(a) for a in unique_admissions],
         programs=[ProgramSchema.from_orm(p) for p in unique_programs],
-        scholarships=[ScholarshipSchema.from_orm(s) for s in scholarships],
-        faculty=[FacultySchema.from_orm(f) for f in faculty],
-        placements=[PlacementSchema.from_orm(pl) for pl in placements],
-        facilities=[FacilitySchema.from_orm(fa) for fa in facilities],
+        scholarships=[ScholarshipSchema.from_orm(s) for s in unique_scholarships],
+        faculty=[FacultySchema.from_orm(f) for f in unique_faculty],
+        placements=[PlacementSchema.from_orm(pl) for pl in unique_placements],
+        facilities=[FacilitySchema.from_orm(fa) for fa in unique_facilities],
         research_projects=[ResearchProjectSchema.from_orm(rp) for rp in research],
         notifications=[NotificationSchema.from_orm(n) for n in notifications],
-        contacts=[ContactSchema.from_orm(c) for c in contacts],
+        contacts=[ContactSchema.from_orm(c) for c in unique_contacts],
         traceable_facts=traceable_facts
     )
 
@@ -507,15 +585,47 @@ def get_university_admissions(univ_id: str, db: Session = Depends(get_db)):
 
 @router.get("/{univ_id}/programs", response_model=List[ProgramSchema])
 def get_university_programs(univ_id: str, db: Session = Depends(get_db)):
-    return db.query(Program).filter(Program.university_id == univ_id).all()
+    programs = db.query(Program).filter(Program.university_id == univ_id).all()
+    seen = {}
+    for p in programs:
+        key = (re.sub(r"[^a-zA-Z0-9]", "", p.name.lower()), (p.degree_type or "").lower().strip())
+        if key not in seen:
+            seen[key] = p
+        elif (not seen[key].tuition_fees_annual or "refer" in str(seen[key].tuition_fees_annual).lower()) and p.tuition_fees_annual and "refer" not in str(p.tuition_fees_annual).lower():
+            seen[key] = p
+    res = list(seen.values())
+    res.sort(key=lambda p: (0 if (p.tuition_fees_annual and "refer" not in str(p.tuition_fees_annual).lower()) else 1, p.degree_type or "", p.name))
+    return res
 
 @router.get("/{univ_id}/scholarships", response_model=List[ScholarshipSchema])
 def get_university_scholarships(univ_id: str, db: Session = Depends(get_db)):
-    return db.query(Scholarship).filter(Scholarship.university_id == univ_id).all()
+    scholarships = db.query(Scholarship).filter(Scholarship.university_id == univ_id).all()
+    seen = {}
+    for s in scholarships:
+        norm = re.sub(r"[^a-zA-Z0-9]", "", s.name.lower())
+        if not norm:
+            continue
+        if norm not in seen:
+            seen[norm] = s
+        elif (not seen[norm].scholarship_amount or "as per" in str(seen[norm].scholarship_amount).lower()) and s.scholarship_amount and "as per" not in str(s.scholarship_amount).lower():
+            seen[norm] = s
+    res = list(seen.values())
+    res.sort(key=lambda s: (0 if (s.scholarship_amount and str(s.scholarship_amount).strip() and "as per" not in str(s.scholarship_amount).lower()) else 1, s.name))
+    return res
 
 @router.get("/{univ_id}/faculty", response_model=List[FacultySchema])
 def get_university_faculty(univ_id: str, db: Session = Depends(get_db)):
-    return db.query(Faculty).filter(Faculty.university_id == univ_id).all()
+    faculty = db.query(Faculty).filter(Faculty.university_id == univ_id).all()
+    seen = {}
+    for f in faculty:
+        norm = re.sub(r"[^a-zA-Z]", "", f.name.lower())
+        email = (f.official_email or "").lower().strip()
+        key = email if email else norm
+        if key and key not in seen:
+            seen[key] = f
+    res = list(seen.values())
+    res.sort(key=lambda f: (0 if (f.official_email or f.qualifications) else 1, f.name))
+    return res
 
 @router.get("/{univ_id}/placements", response_model=List[PlacementSchema])
 def get_university_placements(univ_id: str, db: Session = Depends(get_db)):

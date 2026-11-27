@@ -202,27 +202,14 @@ class BackgroundJobManager:
                 if "CONTACT" in categories:
                     all_contacts.extend(ContactExtractor.extract_contacts(p))
 
-            # Deduplication
+            # Deduplication across all categories
             all_courses = Deduplicator.deduplicate_courses(all_courses)
             all_admissions = Deduplicator.deduplicate_admissions(all_admissions)
             all_faculty = Deduplicator.deduplicate_faculty(all_faculty)
             all_scholarships = Deduplicator.deduplicate_scholarships(all_scholarships)
-
-            # Deduplicate departments
-            unique_depts = {}
-            for d in all_departments:
-                d_norm = re.sub(r"[^a-zA-Z0-9]", "", d["name"].lower())
-                if d_norm not in unique_depts:
-                    unique_depts[d_norm] = d
-            all_departments = list(unique_depts.values())
-
-            # Deduplicate placements by academic year
-            unique_plcs = {}
-            for pl in all_placements:
-                yr = pl.get("academic_year", "2025-2026")
-                if yr not in unique_plcs or pl.get("placement_percentage"):
-                    unique_plcs[yr] = pl
-            all_placements = list(unique_plcs.values())
+            all_departments = Deduplicator.deduplicate_departments(all_departments)
+            all_placements = Deduplicator.deduplicate_placements(all_placements)
+            all_contacts = Deduplicator.deduplicate_contacts(all_contacts)
 
             # AI Booster: if few courses discovered, enrich via Gemini AI
             if len(all_courses) < 6:
@@ -277,19 +264,12 @@ class BackgroundJobManager:
                     verification_status=adm.get("verification_status", "VERIFIED")
                 ))
 
-            # Fetch existing programs for this university to avoid duplicates
-            existing_programs = {
-                (re.sub(r"[^a-zA-Z0-9]", "", p.name.lower()), (p.degree_type or "").lower().strip())
-                for p in db.query(Program).filter(Program.university_id == univ.id).all()
-            }
+            # Clear previous programs for this university to avoid stacking duplicates
+            db.query(Program).filter(Program.university_id == univ.id).delete()
+            db.commit()
 
-            # Persist Programs
+            # Persist Deduplicated Programs
             for c in all_courses:
-                p_key = (re.sub(r"[^a-zA-Z0-9]", "", c["name"].lower()), (c["degree_type"] or "").lower().strip())
-                if p_key in existing_programs:
-                    continue
-                existing_programs.add(p_key)
-
                 prog_entity = Program(
                     id=str(uuid.uuid4()),
                     university_id=univ.id,
@@ -299,6 +279,8 @@ class BackgroundJobManager:
                     duration_years=c.get("duration_years", 4.0),
                     tuition_fees_annual=c.get("tuition_fees_annual"),
                     source_url=c.get("source_url", seed_url),
+                    syllabus_url=c.get("syllabus_url"),
+                    curriculum_url=c.get("curriculum_url"),
                     description=c.get("description")
                 )
                 db.add(prog_entity)
@@ -323,7 +305,11 @@ class BackgroundJobManager:
                 dept_id_map[d["name"].lower()] = dept_entity.id
                 total_records_extracted += 1
 
-            # Persist Scholarships
+            # Clear previous scholarships for this university to avoid stacking duplicates
+            db.query(Scholarship).filter(Scholarship.university_id == univ.id).delete()
+            db.commit()
+
+            # Persist Deduplicated Scholarships
             for s in all_scholarships:
                 sch_entity = Scholarship(
                     id=str(uuid.uuid4()),
@@ -394,6 +380,8 @@ class BackgroundJobManager:
                 total_records_extracted += 1
 
             # Persist Facilities
+            db.query(Facility).filter(Facility.university_id == univ.id).delete()
+            db.commit()
             for fac in all_facilities:
                 facility_entity = Facility(
                     id=str(uuid.uuid4()),
@@ -408,6 +396,8 @@ class BackgroundJobManager:
                 total_records_extracted += 1
 
             # Persist Notifications
+            db.query(Notification).filter(Notification.university_id == univ.id).delete()
+            db.commit()
             for n in all_notifications:
                 notif_entity = Notification(
                     id=str(uuid.uuid4()),
@@ -421,6 +411,8 @@ class BackgroundJobManager:
                 total_records_extracted += 1
 
             # Persist Contacts
+            db.query(UniversityContact).filter(UniversityContact.university_id == univ.id).delete()
+            db.commit()
             for c in all_contacts:
                 contact_entity = UniversityContact(
                     id=str(uuid.uuid4()),

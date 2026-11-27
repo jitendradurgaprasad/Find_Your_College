@@ -109,6 +109,89 @@ export default function CollegeProfilePage() {
 
   const completeness = Math.round(profile.data_completeness_score || 0);
 
+  // Client-side deduplication & priority sorting (Filled cards first, non-duplicate empty cards last)
+  const cleanScholarships = (() => {
+    if (!profile.scholarships) return [];
+    const map = new Map<string, any>();
+    for (const s of profile.scholarships) {
+      const key = (s.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (!key) continue;
+      if (!map.has(key)) {
+        map.set(key, s);
+      } else {
+        const curr = map.get(key);
+        const sAmt = s.scholarship_amount;
+        const currAmt = curr.scholarship_amount;
+        if ((!currAmt || currAmt.toLowerCase().includes("as per")) && sAmt && !sAmt.toLowerCase().includes("as per")) {
+          map.set(key, s);
+        }
+      }
+    }
+    const list = Array.from(map.values());
+    return list.sort((a, b) => {
+      const aFilled = Boolean(a.scholarship_amount && a.scholarship_amount.trim() && !a.scholarship_amount.toLowerCase().includes("as per"));
+      const bFilled = Boolean(b.scholarship_amount && b.scholarship_amount.trim() && !b.scholarship_amount.toLowerCase().includes("as per"));
+      if (aFilled && !bFilled) return -1;
+      if (!aFilled && bFilled) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  })();
+
+  const cleanPrograms = (() => {
+    if (!profile.programs) return [];
+    const map = new Map<string, any>();
+    for (const p of profile.programs) {
+      const key = `${(p.name || "").toLowerCase().replace(/[^a-z0-9]/g, "")}_${(p.degree_type || "").toLowerCase().trim()}`;
+      if (!map.has(key)) {
+        map.set(key, p);
+      } else {
+        const curr = map.get(key);
+        const pFee = p.tuition_fees_annual;
+        const currFee = curr.tuition_fees_annual;
+        if ((!currFee || currFee.toLowerCase().includes("published") || currFee.toLowerCase().includes("refer")) && pFee && !pFee.toLowerCase().includes("published") && !pFee.toLowerCase().includes("refer")) {
+          map.set(key, p);
+        } else if (!curr.syllabus_url && p.syllabus_url) {
+          map.set(key, p);
+        }
+      }
+    }
+    const list = Array.from(map.values());
+    return list.sort((a, b) => {
+      const aFee = Boolean(a.tuition_fees_annual && !a.tuition_fees_annual.toLowerCase().includes("published") && !a.tuition_fees_annual.toLowerCase().includes("refer"));
+      const bFee = Boolean(b.tuition_fees_annual && !b.tuition_fees_annual.toLowerCase().includes("published") && !b.tuition_fees_annual.toLowerCase().includes("refer"));
+      if (aFee && !bFee) return -1;
+      if (!aFee && bFee) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  })();
+
+  const cleanFaculty = (() => {
+    if (!profile.faculty) return [];
+    const map = new Map<string, any>();
+    for (const f of profile.faculty) {
+      const key = f.official_email ? f.official_email.toLowerCase().trim() : (f.name || "").toLowerCase().replace(/[^a-z]/g, "");
+      if (!key) continue;
+      if (!map.has(key)) {
+        map.set(key, f);
+      } else {
+        const curr = map.get(key);
+        if (!curr.official_email && f.official_email) {
+          map.set(key, f);
+        } else if (!curr.qualifications && f.qualifications) {
+          map.set(key, f);
+        }
+      }
+    }
+    const list = Array.from(map.values());
+    return list.sort((a, b) => {
+      const aFilled = Boolean(a.official_email || a.qualifications || a.profile_url);
+      const bFilled = Boolean(b.official_email || b.qualifications || b.profile_url);
+      if (aFilled && !bFilled) return -1;
+      if (!aFilled && bFilled) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  })();
+
   const renderEmptyState = (category: string) => (
     <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 space-y-2">
       <Info className="h-6 w-6 text-slate-400 mx-auto" />
@@ -353,34 +436,55 @@ export default function CollegeProfilePage() {
         {/* 3. COURSES TAB */}
         {activeTab === "courses" && (
           <div className="space-y-6">
-            <h3 className="text-lg font-bold text-slate-900">Offered Programs & Degrees</h3>
-            {profile.programs && profile.programs.length > 0 ? (
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900">Offered Programs & Degrees</h3>
+              {cleanPrograms.length > 0 && (
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                  {cleanPrograms.length} Distinct Degrees
+                </span>
+              )}
+            </div>
+            {cleanPrograms.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {profile.programs.map((p, idx) => (
-                  <div key={idx} className="p-5 rounded-2xl border border-slate-200 bg-white space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-                        {p.degree_type}
-                      </span>
-                      {p.duration_years && (
-                        <span className="text-xs text-slate-500">{p.duration_years} Years Duration</span>
+                {cleanPrograms.map((p, idx) => {
+                  const hasFee = Boolean(
+                    p.tuition_fees_annual &&
+                    !p.tuition_fees_annual.toLowerCase().includes("published") &&
+                    !p.tuition_fees_annual.toLowerCase().includes("refer")
+                  );
+                  return (
+                    <div key={idx} className={`p-5 rounded-2xl border space-y-3 transition ${
+                      hasFee ? "bg-white border-blue-200 shadow-sm" : "bg-white border-slate-200"
+                    }`}>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                          {p.degree_type}
+                        </span>
+                        {p.duration_years && (
+                          <span className="text-xs text-slate-500">{p.duration_years} Years Duration</span>
+                        )}
+                      </div>
+                      <h4 className="text-base font-bold text-slate-900">{p.name}</h4>
+                      {p.specialization && (
+                        <p className="text-xs text-slate-600">Specialization: <strong>{p.specialization}</strong></p>
                       )}
+                      <div className="text-xs text-slate-500 pt-2 border-t border-slate-100 flex items-center justify-between">
+                        <span>Tuition Fee: <strong>{p.tuition_fees_annual || "Official university fee structure"}</strong></span>
+                        {(p.syllabus_url || p.curriculum_url || p.source_url) && (
+                          <a
+                            href={p.syllabus_url || p.curriculum_url || p.source_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-600 hover:underline flex items-center gap-0.5 font-medium"
+                          >
+                            <span>{p.syllabus_url ? "Download Syllabus" : "View Curriculum"}</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
                     </div>
-                    <h4 className="text-base font-bold text-slate-900">{p.name}</h4>
-                    {p.specialization && (
-                      <p className="text-xs text-slate-600">Specialization: <strong>{p.specialization}</strong></p>
-                    )}
-                    <div className="text-xs text-slate-500 pt-2 border-t border-slate-100 flex items-center justify-between">
-                      <span>Tuition Fee: <strong>{p.tuition_fees_annual || "Published officially"}</strong></span>
-                      {p.source_url && (
-                        <a href={p.source_url} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline flex items-center gap-0.5">
-                          <span>Syllabus</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : renderEmptyState("Course & Program")}
           </div>
@@ -389,24 +493,53 @@ export default function CollegeProfilePage() {
         {/* 4. SCHOLARSHIPS TAB */}
         {activeTab === "scholarships" && (
           <div className="space-y-6">
-            <h3 className="text-lg font-bold text-slate-900">Scholarships & Financial Aid</h3>
-            {profile.scholarships && profile.scholarships.length > 0 ? (
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900">Scholarships & Financial Aid</h3>
+              {cleanScholarships.length > 0 && (
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                  {cleanScholarships.length} Verified Schemes
+                </span>
+              )}
+            </div>
+            {cleanScholarships.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {profile.scholarships.map((s, idx) => (
-                  <div key={idx} className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
-                        {s.provider_type} Scholarship
-                      </span>
-                      <VerificationBadge status={s.verification_status} sourceUrl={s.source_url} />
+                {cleanScholarships.map((s, idx) => {
+                  const hasFilledAmount = Boolean(
+                    s.scholarship_amount &&
+                    s.scholarship_amount.trim() &&
+                    !s.scholarship_amount.toLowerCase().includes("as per")
+                  );
+                  return (
+                    <div key={idx} className={`p-5 rounded-2xl border space-y-3 transition ${
+                      hasFilledAmount ? "bg-white border-emerald-200 shadow-sm" : "bg-slate-50/50 border-slate-200"
+                    }`}>
+                      <div className="flex items-center justify-between">
+                        <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                          hasFilledAmount ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-amber-50 text-amber-700 border-amber-200"
+                        }`}>
+                          {s.provider_type} Scholarship
+                        </span>
+                        <VerificationBadge status={s.verification_status} sourceUrl={s.source_url} />
+                      </div>
+                      <h4 className="text-base font-bold text-slate-900">{s.name}</h4>
+                      <p className="text-xs text-slate-600 leading-relaxed">{s.description}</p>
+                      
+                      {hasFilledAmount ? (
+                        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-bold flex items-center justify-between">
+                          <span>Award / Concession:</span>
+                          <span className="text-emerald-700 bg-white px-2.5 py-0.5 rounded-md border border-emerald-300 shadow-xs">
+                            {s.scholarship_amount}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 font-medium flex items-center justify-between">
+                          <span>Award Amount:</span>
+                          <span className="text-slate-500 italic">As per institutional eligibility guidelines</span>
+                        </div>
+                      )}
                     </div>
-                    <h4 className="text-base font-bold text-slate-900">{s.name}</h4>
-                    <p className="text-xs text-slate-600 leading-relaxed">{s.description}</p>
-                    <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-800 font-semibold">
-                      Amount: {s.scholarship_amount || "Fee waiver as per norms"}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : renderEmptyState("Scholarship")}
           </div>
@@ -415,15 +548,28 @@ export default function CollegeProfilePage() {
         {/* 5. FACULTY TAB */}
         {activeTab === "faculty" && (
           <div className="space-y-6">
-            <h3 className="text-lg font-bold text-slate-900">Faculty Members & Researchers</h3>
-            {profile.faculty && profile.faculty.length > 0 ? (
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900">Faculty Members & Researchers</h3>
+              {cleanFaculty.length > 0 && (
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                  {cleanFaculty.length} Verified Faculty
+                </span>
+              )}
+            </div>
+            {cleanFaculty.length > 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {profile.faculty.map((f, idx) => (
-                  <div key={idx} className="p-4 rounded-2xl border border-slate-200 bg-white space-y-2">
+                {cleanFaculty.map((f, idx) => (
+                  <div key={idx} className="p-4 rounded-2xl border border-slate-200 bg-white space-y-2 hover:shadow-sm transition">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-blue-600">{f.designation || "Faculty"}</span>
-                      {f.source_url && (
-                        <a href={f.source_url} target="_blank" rel="noopener noreferrer" className="text-slate-400 hover:text-blue-600">
+                      <span className="text-xs font-semibold text-blue-600">{f.designation || "Faculty Member"}</span>
+                      {(f.profile_url || f.source_url) && (
+                        <a
+                          href={f.profile_url || f.source_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-slate-400 hover:text-blue-600"
+                          title="View Official Faculty Page"
+                        >
                           <ExternalLink className="h-3 w-3" />
                         </a>
                       )}
@@ -432,7 +578,10 @@ export default function CollegeProfilePage() {
                     {f.qualifications && <p className="text-xs text-slate-500">{f.qualifications}</p>}
                     {f.specialization && <p className="text-xs text-slate-600 font-medium">{f.specialization}</p>}
                     {f.official_email && (
-                      <p className="text-[11px] text-blue-600 truncate pt-2 border-t border-slate-100">{f.official_email}</p>
+                      <p className="text-[11px] text-blue-600 truncate pt-2 border-t border-slate-100 flex items-center gap-1">
+                        <Mail className="h-3 w-3 flex-shrink-0" />
+                        <span className="truncate">{f.official_email}</span>
+                      </p>
                     )}
                   </div>
                 ))}
